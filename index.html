@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Acoustic range test v2</title>
+    <style>
+        body {
+            font: 16px system-ui, sans-serif;
+            max-width: 650px;
+            margin: 24px auto;
+            padding: 0 16px;
+            color: #172033;
+            background: #f7f8fa
+        }
+
+        section {
+            background: white;
+            border: 1px solid #d9dfe7;
+            border-radius: 12px;
+            padding: 16px;
+            margin: 16px 0
+        }
+
+        button,
+        select {
+            font: inherit;
+            padding: 10px;
+            margin: 5px 5px 5px 0;
+            border-radius: 7px;
+            border: 1px solid #aab4c0
+        }
+
+        button {
+            background: #173e74;
+            color: white
+        }
+
+        button:disabled {
+            opacity: .5
+        }
+
+        small {
+            color: #4b5563
+        }
+
+        pre {
+            white-space: pre-wrap;
+            font-size: 14px
+        }
+
+        h1 {
+            font-size: 25px
+        }
+
+        h2 {
+            font-size: 19px
+        }
+
+        #result {
+            font-weight: bold
+        }
+
+        label {
+            display: block;
+            margin: 8px 0
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Acoustic range test · v2</h1>
+    <p>Open this page on both devices. Select the same frequency band. This is a detection experiment, not a secure
+        attendance token.</p>
+    <label>Chirp band <select id="band">
+            <option value="19000">18.5–19.0 kHz (default)</option>
+            <option value="19500">18.5–19.5 kHz</option>
+            <option value="20000">18.5–20.0 kHz</option>
+        </select></label>
+    <section>
+        <h2>Teacher — transmitter</h2>
+        <p>Start with low speaker volume. Do not use headphones or maximum volume; stop if anyone hears discomfort or
+            irritation. Use the same safe volume for comparisons.</p><button id="send">Send chirp burst</button>
+        <p id="tx" role="status">Ready</p>
+    </section>
+    <section>
+        <h2>Student — receiver</h2>
+        <p>Start listening first. Keep this page visible. Listening stops after 20 seconds.</p><button id="listen">Start
+            listening</button><button id="stop" disabled>Stop</button>
+        <p id="result" role="status">Ready</p>
+        <pre id="stats">No measurements yet.</pre><small>Audio is processed locally, never uploaded. dB values are
+            digital relative levels, not sound pressure. Thresholds are experimental; detection does not establish room
+            membership.</small>
+    </section>
+    <script>
+        'use strict';
+        const N = 32768, DUR = .18, GAP = .28, REPS = 6, AMP = .04, F0 = 18500;
+        function fft(re, im, inverse = false) { const n = re.length; for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1)j ^= b; j ^= b; if (i < j) { let x = re[i]; re[i] = re[j]; re[j] = x; x = im[i]; im[i] = im[j]; im[j] = x; } } for (let len = 2; len <= n; len *= 2) { const a = (inverse ? 2 : -2) * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a); for (let i = 0; i < n; i += len) { let u = 1, v = 0; for (let j = 0; j < len / 2; j++) { const p = i + j, q = p + len / 2, r = re[q] * u - im[q] * v, s = re[q] * v + im[q] * u; re[q] = re[p] - r; im[q] = im[p] - s; re[p] += r; im[p] += s; const w = u * wr - v * wi; v = u * wi + v * wr; u = w; } } } if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; } }
+        function chirp(i, sr, end) { const t = i / sr, phase = 2 * Math.PI * (F0 * t + (end - F0) * t * t / (2 * DUR)); const env = Math.min(1, t / .015, (DUR - t) / .015); return [Math.cos(phase) * Math.max(0, env), Math.sin(phase) * Math.max(0, env)]; }
+        function detector(sr, end) { const L = Math.floor(DUR * sr), r = new Float64Array(N), q = new Float64Array(N); let energy = 0; for (let i = 0; i < L; i++) { const [a, b] = chirp(i, sr, end); r[i] = a; q[i] = b; energy += a * a + b * b; } fft(r, q); const re = new Float64Array(N), im = new Float64Array(N), mag = new Float64Array(N - L + 1), hop = Math.round(GAP * sr), tol = Math.round(.010 * sr); return data => { re.set(data); im.fill(0); fft(re, im); for (let i = 0; i < N; i++) { const x = re[i], y = im[i]; re[i] = x * r[i] + y * q[i]; im[i] = y * r[i] - x * q[i]; } fft(re, im, true); let peak = 0, idx = 0; const samples = []; for (let i = 0; i < mag.length; i++) { const v = 2 * Math.hypot(re[i], im[i]) / energy; mag[i] = v; if (v > peak) { peak = v; idx = i; } if (i % 32 === 0) samples.push(v); } samples.sort((a, b) => a - b); const floor = Math.max(1e-12, samples[Math.floor(samples.length / 2)]); let second = 0; for (const target of [idx - hop, idx + hop]) { for (let j = Math.max(0, target - tol); j <= Math.min(mag.length - 1, target + tol); j++)second = Math.max(second, mag[j]); } const db = v => 20 * Math.log10(Math.max(v, 1e-12)); const contrast = db(peak / floor), secondContrast = db(second / floor); return { peak: db(peak), floor: db(floor), contrast, secondContrast, ok: peak >= 1e-5 && second >= 1e-5 && contrast >= 14 && secondContrast >= 12 }; }; }
+        // UI
+        const $ = id => document.getElementById(id), AC = window.AudioContext || window.webkitAudioContext; let tx, rx, stream, source, analyser, timer, run = 0, running = false, sending = false, detected = false;
+        const end = () => Number($('band').value); function controls() { $('band').disabled = running || sending; $('send').disabled = running || sending; $('listen').disabled = running || sending; $('stop').disabled = !running; }
+        $('send').onclick = async () => { if (running || sending) return; sending = true; controls(); try { if (!AC) throw Error('Web Audio unavailable'); tx = tx || new AC(); await tx.resume(); const sr = tx.sampleRate, f = end(); if (f + 100 >= sr / 2) throw Error('Audio sample rate too low'); const length = Math.ceil(((REPS - 1) * GAP + DUR) * sr), buf = tx.createBuffer(1, length, sr), out = buf.getChannelData(0); for (let k = 0; k < REPS; k++) { const off = Math.round(k * GAP * sr); for (let j = 0; j < Math.floor(DUR * sr); j++)out[off + j] = AMP * chirp(j, sr, f)[0]; } const node = tx.createBufferSource(); node.buffer = buf; node.connect(tx.destination); node.onended = () => { node.disconnect(); sending = false; controls(); $('tx').textContent = 'Finished broadcasting'; }; node.start(); $('tx').textContent = `Sending ${REPS} chirps • ${F0}–${f} Hz`; } catch (e) { sending = false; controls(); $('tx').textContent = e.message; } };
+        function stop(message) { ++run; running = false; clearInterval(timer); timer = null; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; if (source) source.disconnect(); source = null; analyser = null; if (rx) { rx.close().catch(() => { }); rx = null; } controls(); $('result').textContent = message; }
+        $('stop').onclick = () => stop(detected ? 'Detected — stopped' : 'Stopped — no match');
+        $('listen').onclick = async () => { if (running || sending) return; running = true; const id = ++run; controls(); detected = false; $('result').textContent = 'Requesting microphone…'; $('stats').textContent = 'No measurements yet.'; try { if (!AC || !navigator.mediaDevices?.getUserMedia) throw Error('Open the HTTPS website and allow microphone access.'); rx = new AC(); const ctx = rx; await ctx.resume(); if (id !== run) return; const input = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false }); if (id !== run) { input.getTracks().forEach(t => t.stop()); return; } stream = input; const sr = ctx.sampleRate, f = end(); if (f + 100 >= sr / 2) throw Error('Microphone sample rate too low for this band'); source = ctx.createMediaStreamSource(stream); analyser = ctx.createAnalyser(); analyser.fftSize = N; source.connect(analyser); const silent = ctx.createGain(); silent.gain.value = 0; analyser.connect(silent).connect(ctx.destination); const data = new Float32Array(N), analyse = detector(sr, f), start = performance.now(); let best = -Infinity, latency = null; $('result').textContent = 'Listening — send chirps now'; timer = setInterval(() => { if (id !== run) return; const elapsed = (performance.now() - start) / 1000; if (elapsed >= 20) { stop(detected ? 'Chirp pair detected — complete' : 'No chirp pair detected — complete'); return; } analyser.getFloatTimeDomainData(data); const m = analyse(data); best = Math.max(best, m.contrast); if (m.ok && !detected) { detected = true; latency = elapsed; } $('result').textContent = detected ? 'Chirp pair detected ✓' : 'Listening…'; $('stats').textContent = `Band: ${F0}–${f} Hz\nSample rate: ${sr} Hz\nMatched-filter peak: ${m.peak.toFixed(1)} dBFS (approx.)\nCorrelation floor: ${m.floor.toFixed(1)} dBFS (approx.)\nPeak / floor: ${m.contrast.toFixed(1)} dB\nSecond chirp / floor: ${m.secondContrast.toFixed(1)} dB\nBest peak / floor: ${best.toFixed(1)} dB\nFirst match since listening: ${latency === null ? '—' : latency.toFixed(2) + ' s'}\nTime left: ${Math.ceil(20 - elapsed)} s`; }, 150); } catch (e) { if (id === run) stop('Error: ' + e.message); } };
+        window.addEventListener('pagehide', () => { if (running) stop('Stopped'); });
+    </script>
+</body>
+
+</html>
